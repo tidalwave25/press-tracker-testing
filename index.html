@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tidalwave Hourly Print Tracker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --blue: #2563eb;
+      --blue-dark: #1d4ed8;
+      --bg: #f9fafb;
+      --text: #111827;
+      --white: #ffffff;
+      --border: #d1d5db;
+      --green: #10b981;
+      --red: #fee2e2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      margin: 0;
+    }
+    h1 { font-size: 1.75rem; margin-bottom: 20px; font-weight: 600; }
+    button {
+      background-color: var(--blue);
+      color: white;
+      padding: 10px 16px;
+      margin: 8px 12px 24px 0;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 15px;
+    }
+    button:hover { background-color: var(--blue-dark); }
+    .press {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+      padding: 20px;
+      margin-bottom: 32px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 24px;
+    }
+    .press-content { flex: 1 1 450px; min-width: 300px; }
+    .chart-wrapper { flex: 1 1 350px; min-width: 250px; display: flex; align-items: center; }
+    .press h2 input {
+      font-size: 1.25rem;
+      font-weight: bold;
+      border: none;
+      background: transparent;
+      width: 100%;
+      margin-bottom: 4px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin: 10px 0;
+      padding: 10px;
+      border-radius: 8px;
+    }
+    .row[data-status="under"] { background-color: var(--red); }
+    .row[data-status="over"] { background-color: #d1fae5; }
+    input[type="text"], input[type="number"] {
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 15px;
+    }
+    input::placeholder { color: #9ca3af; }
+    .chart-container { margin-top: 20px; }
+    @media (max-width: 768px) {
+      .press {
+        flex-direction: column;
+      }
+      .chart-wrapper {
+        width: 100%;
+      }
+    }
+    #toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--green);
+      color: white;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease-in-out;
+      z-index: 9999;
+    }
+  </style>
+</head>
+<body>
+  <h1>Tidalwave Hourly Print Tracker</h1>
+
+  <!-- Shop Totals Section -->
+  <div id="shopTotals" style="
+    background: white; 
+    border: 1px solid #d1d5db; 
+    border-radius: 12px; 
+    padding: 15px; 
+    margin-bottom: 20px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+  ">
+    <strong>Shop Total:</strong> <span id="shopTotalCount">0</span> /
+    <span id="shopTotalGoal">0</span> prints
+    <div style="height: 12px; background: #e5e7eb; border-radius: 6px; overflow: hidden; margin-top: 8px;">
+      <div id="shopTotalBar" style="height: 100%; width: 0%; background: #3b82f6; transition: width 0.3s ease-in-out;"></div>
+    </div>
+    <canvas id="shopTotalsChart" style="margin-top:15px;" height="80"></canvas>
+  </div>
+
+  <button onclick="addPress()">+ Add Press</button>
+  <button onclick="exportCSV()">Export CSV</button>
+  <button onclick="archiveDay()">Archive Day</button>
+  <div id="presses"></div>
+
+  <script>
+    const HOURLY_TARGET = 250;
+    const TOTAL_HOURS = 7;
+    let presses = JSON.parse(localStorage.getItem('presses') || '[]');
+    let shopChart;
+
+    function saveData() {
+      showToast();
+      localStorage.setItem('presses', JSON.stringify(presses));
+    }
+
+    function addPress() {
+      presses.push({
+        id: Date.now(),
+        name: `Press ${presses.length + 1}`,
+        hours: Array(TOTAL_HOURS).fill().map(() => ({ count: null, job: '', notes: '' }))
+      });
+      saveData();
+      render();
+    }
+
+    function exportCSV() {
+      let csv = 'Press Name,Hour,Print Count,Job Name,Notes\n';
+      presses.forEach(p => {
+        p.hours.forEach((entry, i) => {
+          csv += `${p.name},${i + 1},${entry.count ?? ''},"${entry.job}","${entry.notes}"\n`;
+        });
+      });
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      a.href = url;
+      a.download = `press_output_${ts}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function archiveDay() {
+      exportCSV();
+      localStorage.removeItem('presses');
+      presses = [];
+      render();
+    }
+
+    function updateHour(pressId, hourIndex, key, value) {
+      const press = presses.find(p => p.id === pressId);
+      if (key === 'count') {
+        press.hours[hourIndex][key] = parseInt(value) || 0;
+      } else {
+        press.hours[hourIndex][key] = value;
+      }
+      saveData();
+      render();
+    }
+
+    function render() {
+      const container = document.getElementById('presses');
+      const goal = HOURLY_TARGET * TOTAL_HOURS;
+
+      // --- Shop Totals ---
+      let shopTotal = 0;
+      let hourlyTotals = Array(TOTAL_HOURS).fill(0);
+      presses.forEach(press => {
+        press.hours.forEach((h, i) => {
+          hourlyTotals[i] += (h.count || 0);
+        });
+        shopTotal += press.hours.reduce((acc, h) => acc + (h.count || 0), 0);
+      });
+      const shopGoal = presses.length * goal;
+      const shopPercent = shopGoal > 0 ? Math.min(100, Math.round((shopTotal / shopGoal) * 100)) : 0;
+      document.getElementById('shopTotalCount').textContent = shopTotal;
+      document.getElementById('shopTotalGoal').textContent = shopGoal;
+      const shopBar = document.getElementById('shopTotalBar');
+      shopBar.style.width = shopPercent + "%";
+      shopBar.style.background = shopTotal >= shopGoal ? '#10b981' : '#3b82f6';
+
+      // Update Shop Totals Chart
+      const ctx = document.getElementById('shopTotalsChart').getContext('2d');
+      if (shopChart) shopChart.destroy();
+      shopChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: hourlyTotals.map((_, i) => `H${i + 1}`),
+          datasets: [{
+            label: 'Total Prints (All Presses)',
+            data: hourlyTotals,
+            borderColor: '#2563eb',
+            backgroundColor: 'rgba(37,99,235,0.1)',
+            fill: true,
+            tension: 0.3
+          }]
+        },
+        options: {
+          responsive: true,
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+
+      // --- Press Render ---
+      container.innerHTML = '';
+      presses.forEach(press => {
+        const completed = press.hours.reduce((acc, h) => acc + (h.count || 0), 0);
+        const remainingHours = press.hours.filter(h => h.count === null).length;
+        const remainingTarget = goal - completed;
+        const adjustedGoal = remainingHours > 0 ? Math.ceil(remainingTarget / remainingHours) : 0;
+
+        const div = document.createElement('div');
+        div.className = 'press';
+
+        const content = document.createElement('div');
+        content.className = 'press-content';
+
+        const nameInput = document.createElement('input');
+        nameInput.value = press.name;
+        nameInput.onchange = () => {
+          press.name = nameInput.value;
+          saveData();
+        };
+
+        const deleteBtn = document.createElement('button');
+        deleteBtn.textContent = '🗑️ Delete Press';
+        deleteBtn.style.marginTop = '10px';
+        deleteBtn.style.backgroundColor = '#ef4444';
+        deleteBtn.onclick = () => {
+          presses = presses.filter(p => p.id !== press.id);
+          saveData();
+          render();
+        };
+
+        const meta = document.createElement('div');
+        meta.innerHTML = `<strong>Total:</strong> ${completed} / ${goal} prints<br>
+                          <strong>Remaining Target:</strong> ${remainingTarget} in ${remainingHours} hours<br>
+                          <strong>Required Pace:</strong> ${adjustedGoal}/hr`;
+
+        const progressBar = document.createElement('div');
+        progressBar.style.height = '10px';
+        progressBar.style.background = '#e5e7eb';
+        progressBar.style.borderRadius = '6px';
+        progressBar.style.overflow = 'hidden';
+        progressBar.style.margin = '10px 0';
+        const fill = document.createElement('div');
+        fill.style.height = '100%';
+        fill.style.width = `${Math.min(100, Math.round((completed / goal) * 100))}%`;
+        fill.style.background = completed >= goal ? '#10b981' : '#3b82f6';
+        progressBar.appendChild(fill);
+
+        const header = document.createElement('h2');
+        header.appendChild(nameInput);
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.textContent = 'Toggle Details';
+        toggleBtn.onclick = () => {
+          hourlyWrapper.style.display = hourlyWrapper.style.display === 'none' ? '' : 'none';
+        };
+
+        const hourlyWrapper = document.createElement('div');
+        press.hours.forEach((hour, i) => {
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.dataset.status = hour.count == null ? '' : hour.count >= HOURLY_TARGET ? 'over' : 'under';
+
+          const hourLabel = document.createElement('span');
+          hourLabel.textContent = `Hour ${i + 1}`;
+
+          const countInput = document.createElement('input');
+          countInput.type = 'number';
+          countInput.placeholder = 'Count';
+          countInput.value = hour.count ?? '';
+          countInput.onchange = () => updateHour(press.id, i, 'count', countInput.value);
+
+          const jobInput = document.createElement('input');
+          jobInput.type = 'text';
+          jobInput.placeholder = 'Job Name';
+          jobInput.value = hour.job;
+          jobInput.onchange = () => updateHour(press.id, i, 'job', jobInput.value);
+
+          const noteInput = document.createElement('input');
+          noteInput.type = 'text';
+          noteInput.placeholder = 'Notes';
+          noteInput.value = hour.notes;
+          noteInput.onchange = () => updateHour(press.id, i, 'notes', noteInput.value);
+
+          row.appendChild(hourLabel);
+          row.appendChild(countInput);
+          row.appendChild(jobInput);
+          row.appendChild(noteInput);
+          hourlyWrapper.appendChild(row);
+        });
+
+        const chartWrapper = document.createElement('div');
+        chartWrapper.className = 'chart-wrapper';
+        const canvas = document.createElement('canvas');
+        canvas.id = `chart-${press.id}`;
+        chartWrapper.appendChild(canvas);
+
+        content.appendChild(header);
+        content.appendChild(deleteBtn);
+        content.appendChild(meta);
+        content.appendChild(progressBar);
+        content.appendChild(toggleBtn);
+        content.appendChild(hourlyWrapper);
+
+        div.appendChild(content);
+        div.appendChild(chartWrapper);
+        container.appendChild(div);
+
+        setTimeout(() => {
+          new Chart(canvas, {
+            type: 'bar',
+            data: {
+              labels: press.hours.map((_, i) => `H${i + 1}`),
+              datasets: [{
+                label: press.name,
+                data: press.hours.map(h => h.count ?? 0),
+                backgroundColor: '#3b82f6'
+              }]
+            },
+            options: { responsive: true, scales: { y: { beginAtZero: true, suggestedMax: 300 } } }
+          });
+        }, 0);
+      });
+    }
+
+    function showToast() {
+      const toast = document.getElementById('toast');
+      toast.style.opacity = 1;
+      setTimeout(() => { toast.style.opacity = 0; }, 1500);
+    }
+
+    window.onload = () => render();
+  </script>
+  <div id="toast">Saved ✓</div>
+</body>
+</html>
